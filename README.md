@@ -38,23 +38,50 @@ Konser veya maç biletleri satışa çıktığında aynı saniyede binlerce kull
 
 ---
 
-## 🏗️ Mimari ve Servis Portları
+## 🏗️ Mimari
 
+```mermaid
+flowchart LR
+    UI["React + Vite<br/>:3000"]
+
+    UI -->|"/api/auth, /api/users"| US["user-service<br/>:8081"]
+    UI -->|"/api/events, /api/bookings"| BS["booking-service<br/>:8082"]
+    UI -->|"/api/payments"| PS["payment-service<br/>:8083"]
+
+    US --> PG[("PostgreSQL :5433<br/>ayrı şemalar")]
+    BS --> PG
+    PS --> PG
+
+    US -->|"OTP / refresh token"| RD[("Redis :6379")]
+    BS -->|"koltuk kilidi SETNX, 10 dk TTL"| RD
+
+    BS -->|"booking-created"| KF{{"Apache Kafka :9092"}}
+    PS -->|"payment-completed"| KF
+    KF --> NS["notification-service<br/>:8084"]
+    NS --> SMTP["Gmail SMTP :587"]
 ```
-Tarayıcı (React + Vite) :3000
-    │
-    ├── /api/auth, /api/users ────► user-service (:8081) ────► PostgreSQL (user_service), Redis, Mail
-    ├── /api/events, /api/bookings ► booking-service (:8082) ──► PostgreSQL (booking_service), Redis, Kafka
-    └── /api/payments ────────────► payment-service (:8083) ──► PostgreSQL (payment_service), Kafka
-                                                                      │
-                                                           Kafka (payment-completed)
-                                                                      │
-                                                                      ▼
-                                                          notification-service (:8084)
-                                                                      │
-                                                                      ▼
-                                                             Gmail SMTP (:587)
+
+### Koltuk kilitleme akışı (double-booking önleme)
+
+```mermaid
+sequenceDiagram
+    participant A as Kullanıcı A
+    participant B as Kullanıcı B
+    participant BS as booking-service
+    participant R as Redis
+
+    A->>BS: Koltuk 12A seç
+    BS->>R: SET seat:12A userA NX EX 600
+    R-->>BS: OK (kilit alındı)
+    BS-->>A: Koltuk 10 dk rezerve
+
+    B->>BS: Aynı anda koltuk 12A seç
+    BS->>R: SET seat:12A userB NX EX 600
+    R-->>BS: nil (kilit zaten var)
+    BS-->>B: Koltuk dolu — veritabanına hiç gidilmedi
 ```
+
+## 📋 Servis Portları
 
 | Servis Adı | Port | Veritabanı / Altyapı | Sorumluluk |
 | :--- | :--- | :--- | :--- |
@@ -72,18 +99,29 @@ Tarayıcı (React + Vite) :3000
 ## 🚀 Kurulum ve Çalıştırma
 
 ### 1. Altyapıyı Başlatma (Docker)
-`ticketflow/` klasöründe:
+Proje kök klasöründe:
 ```bash
 docker-compose up -d
 ```
 *Bu komut PostgreSQL, Redis, Zookeeper ve Kafka konteynerlerini ayağa kaldırır.*
 
+### 1.1. Ortam Değişkenleri
+`user-service` ve `notification-service` mail göndermek için aşağıdaki değişkenlere ihtiyaç duyar (`.env.example` dosyasına bakın):
+
+| Değişken | Açıklama |
+| :--- | :--- |
+| `MAIL_USERNAME` | Gmail adresi |
+| `MAIL_PASSWORD` | Gmail **uygulama şifresi** (hesap şifresi değil) |
+| `JWT_SECRET` | En az 32 karakterlik gizli anahtar |
+
+Bu değerleri IDE'nizde *Run Configuration → Environment variables* kısmına girin.
+
 ### 2. Backend Servislerini Başlatma
 Aşağıdaki 4 servisi ayrı ayrı çalıştırın:
-- `ticketflow/user-service`
-- `ticketflow/booking-service`
-- `ticketflow/payment-service`
-- `ticketflow/notification-service`
+- `user-service`
+- `booking-service`
+- `payment-service`
+- `notification-service`
 
 *(Her servis ilk çalıştığında Flyway ile gerekli tabloları ve örnek etkinlikleri otomatik oluşturur.)*
 
